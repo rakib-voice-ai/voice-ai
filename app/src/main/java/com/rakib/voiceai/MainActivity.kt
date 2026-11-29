@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.Gravity
 import android.widget.Button
@@ -16,7 +19,6 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private val requestCode = 100
 
-    // ডানে: ফোনে অ্যাপের নামে যা থাকতে পারে, বামে: আপনি যা বলতে পারেন
     private val aliases: List<Pair<List<String>, List<String>>> = listOf(
         listOf("youtube") to listOf("ইউটিউব", "ইউটিউভ", "ইউটিউবে", "youtube"),
         listOf("tiktok") to listOf("টিকটক", "টিকটোক", "টিকটকে", "tiktok"),
@@ -41,6 +43,10 @@ class MainActivity : Activity() {
         "চালু করো", "চালাও", "ওপেন", "open", "launch", "start"
     )
 
+    private val shutterWords = listOf(
+        "shutter", "take photo", "capture", "take picture", "শাটার", "ছবি তুলুন"
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -50,17 +56,24 @@ class MainActivity : Activity() {
             setPadding(48, 48, 48, 48)
         }
         statusText = TextView(this).apply {
-            text = "বাটনে চাপ দিয়ে বলুন: ইউটিউব খোলো"
+            text = "বাটনে চাপ দিয়ে বলুন: ক্যামেরা খোলো"
             textSize = 18f
             gravity = Gravity.CENTER
         }
-        val button = Button(this).apply {
+        val micButton = Button(this).apply {
             text = "🎤 বলুন"
             textSize = 22f
             setOnClickListener { listen() }
         }
+        val accButton = Button(this).apply {
+            text = "⚙ অ্যাক্সেসিবিলিটি চালু করুন"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
         layout.addView(statusText)
-        layout.addView(button)
+        layout.addView(micButton)
+        layout.addView(accButton)
         setContentView(layout)
     }
 
@@ -98,7 +111,8 @@ class MainActivity : Activity() {
     private fun handle(results: List<String>) {
         statusText.text = "শুনেছি: " + results.joinToString(" | ")
 
-        // ধাপ ১: পরিচিত অ্যাপের নাম মেলানো
+        if (handleControl(results)) return
+
         for (r in results) {
             val t = norm(r)
             for ((labels, variants) in aliases) {
@@ -108,14 +122,94 @@ class MainActivity : Activity() {
             }
         }
 
-        // ধাপ ২: খোলার শব্দ বাদ দিয়ে সরাসরি অ্যাপের নামে খোঁজা
         for (r in results) {
             var name = norm(r)
             for (w in openWords) name = name.replace(norm(w), "")
             if (name.length >= 2 && openApp(listOf(name))) return
         }
 
-        statusText.text = statusText.text.toString() + "\n\nঅ্যাপ পাওয়া যায়নি"
+        statusText.text = statusText.text.toString() + "\n\nকমান্ড বুঝতে পারিনি"
+    }
+
+    private fun handleControl(results: List<String>): Boolean {
+        for (r in results) {
+            val raw = r.trim()
+            val t = norm(raw)
+
+            for (w in listOf("লেখো", "লিখো", "লিখুন", "লেখ")) {
+                val i = raw.indexOf(w)
+                if (i >= 0) {
+                    val content = raw.substring(i + w.length).trim()
+                    if (content.isNotEmpty()) {
+                        runControl { it.typeText(content) }
+                        return true
+                    }
+                }
+            }
+
+            for (w in listOf("ক্লিক", "ট্যাপ", "চাপ দাও", "চাপো")) {
+                val i = raw.indexOf(w)
+                if (i >= 0) {
+                    val content = raw.substring(i + w.length)
+                        .replace("করো", "").replace("করুন", "").trim()
+                    if (content.isNotEmpty()) {
+                        runControl { it.clickByText(content) }
+                        return true
+                    }
+                }
+            }
+
+            if (listOf("ছবিতোল", "ফটোতোল", "সেলফি").any { t.contains(it) }) {
+                takePhoto()
+                return true
+            }
+            if (listOf("পিছনে", "পিছে", "ফিরেযাও", "ব্যাক", "back").any { t.contains(it) }) {
+                runControl { it.back() }
+                return true
+            }
+            if (listOf("রিসেন্ট", "সবঅ্যাপ", "recent").any { t.contains(it) }) {
+                runControl { it.recents() }
+                return true
+            }
+            if (listOf("হোম", "home").any { t.contains(it) }) {
+                runControl { it.home() }
+                return true
+            }
+            if (listOf("নিচে", "নীচে", "স্ক্রলডাউন").any { t.contains(it) }) {
+                runControl { it.scroll(true) }
+                return true
+            }
+            if (listOf("উপরে", "ওপরে", "স্ক্রলআপ").any { t.contains(it) }) {
+                runControl { it.scroll(false) }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun runControl(action: (AssistantService) -> Unit) {
+        if (AssistantService.instance == null) {
+            statusText.text = "আগে নিচের বাটন দিয়ে অ্যাক্সেসিবিলিটি চালু করুন"
+            return
+        }
+        moveTaskToBack(true)
+        Handler(Looper.getMainLooper()).postDelayed({
+            AssistantService.instance?.let(action)
+        }, 900)
+    }
+
+    private fun takePhoto() {
+        if (AssistantService.instance == null) {
+            statusText.text = "আগে নিচের বাটন দিয়ে অ্যাক্সেসিবিলিটি চালু করুন"
+            return
+        }
+        if (!openApp(listOf("camera"))) {
+            statusText.text = "ক্যামেরা অ্যাপ পাওয়া যায়নি"
+            return
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            AssistantService.instance?.clickAny(shutterWords)
+        }, 2500)
     }
 
     private fun openApp(labels: List<String>): Boolean {
